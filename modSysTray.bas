@@ -53,7 +53,15 @@ Private Type NOTIFYICONIDENTIFIER
   guidItem As GUID
 End Type
 
+' Explorer sends "TaskbarCreated" to all top-level windows when it (re)starts. The tray is then
+' empty, so every icon that should be there is added again.
+Private Const MSGFLT_ADD As Long = 1
+Dim WM_TASKBARCREATED As Long
+
 Private Declare Function DefWindowProc Lib "user32" Alias "DefWindowProcA" (ByVal hWnd As Long, ByVal Msg As Long, ByVal wParam As Long, ByVal lParam As Long) As Long
+Private Declare Function RegisterWindowMessage Lib "user32" Alias "RegisterWindowMessageA" (ByVal lpString As String) As Long
+' Windows Vista and later only: check with GetProcAddress before calling it.
+Private Declare Function ChangeWindowMessageFilter Lib "user32" (ByVal Msg As Long, ByVal dwFlag As Long) As Long
 Private Declare Function SetTimer Lib "user32" (ByVal hWnd As Long, ByVal nIDEvent As Long, ByVal uElapse As Long, ByVal lpTimerFunc As Long) As Long
 Private Declare Function KillTimer Lib "user32" (ByVal hWnd As Long, ByVal nIDEvent As Long) As Long
 Private Declare Function GetCursorPos Lib "user32" (lpPoint As POINTAPI) As Long
@@ -146,6 +154,7 @@ Public Function SubclassTrayWindow(hWnd As Long) As Boolean
   Dim w As Long
   Dim OldProc As Long
   If hWnd = 0 Then Exit Function
+  RegisterTaskbarCreated
   w = GetTrayWndIndex(hWnd)
   If Not w = 0 Then
     TrayWndRefs(w) = (TrayWndRefs(w) + 1)
@@ -188,6 +197,43 @@ Public Sub UnsubclassTrayWindow(hWnd As Long)
     ReDim Preserve TrayWndOldProc(1 To TrayWnds) As Long
     ReDim Preserve TrayWndRefs(1 To TrayWnds) As Long
   End If
+End Sub
+
+Private Sub RegisterTaskbarCreated()
+  If WM_TASKBARCREATED = 0 Then
+    WM_TASKBARCREATED = RegisterWindowMessage("TaskbarCreated")
+    ' Since Vista an elevated program only gets this message from Explorer if it allows it.
+    If Not GetProcAddress(LoadLibrary("user32.dll"), "ChangeWindowMessageFilter") = 0 Then
+      Call ChangeWindowMessageFilter(WM_TASKBARCREATED, MSGFLT_ADD)
+    End If
+  End If
+End Sub
+
+' Adds the icons of hWnd to the tray again after Explorer has restarted.
+Private Sub RestoreTrayIcons(ByVal hWnd As Long)
+  Dim IDs() As Long
+  Dim n As Long
+  Dim i As Long
+  Dim j As Long
+  Dim Owner As SysTray
+  If TrayClasses = 0 Then Exit Sub
+  ' Work on a copy of the IDs: an object whose icon can't be added again releases its
+  ' window, and its event handlers may create or destroy objects.
+  n = TrayClasses
+  ReDim IDs(1 To n) As Long
+  For i = 1 To n
+    IDs(i) = TrayOwnerID(i)
+  Next
+  For i = 1 To n
+    j = GetTrayClassIndexFromID(IDs(i))
+    If Not j = 0 Then
+      Set Owner = SysTrayFromPtr(TrayOwner(j))
+      If Owner.hWndParent = hWnd Then
+        Owner.TaskbarCreated
+      End If
+      Set Owner = Nothing
+    End If
+  Next
 End Sub
 
 ' Starts the hover timer of a SysTray object. Returns False if no timer could be started.
@@ -300,9 +346,24 @@ End Function
 
 Public Function TrayProc(ByVal hWnd As Long, ByVal uMsg As Long, ByVal wParam As Long, ByVal lParam As Long) As Long
   Dim w As Long
+  Dim OldProc As Long
   If uMsg = WM_MYHOOK Then
     If TrayEvent(hWnd, wParam, lParam) Then
       TrayProc = 0
+      Exit Function
+    End If
+  ElseIf uMsg = WM_TASKBARCREATED Then
+    If Not uMsg = 0 Then
+      ' Pass it on to the form too, which may use it itself. Get the old window procedure
+      ' first: if no icon of this window could be added again, the subclass is removed.
+      w = GetTrayWndIndex(hWnd)
+      If Not w = 0 Then OldProc = TrayWndOldProc(w)
+      RestoreTrayIcons hWnd
+      If Not OldProc = 0 Then
+        TrayProc = CallWindowProc(OldProc, hWnd, uMsg, wParam, lParam)
+      Else
+        TrayProc = DefWindowProc(hWnd, uMsg, wParam, lParam)
+      End If
       Exit Function
     End If
   End If

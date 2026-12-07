@@ -21,6 +21,7 @@ This repository bundles everything you need in one place:
 - Simple properties to control the icon, tooltip and whether it is in the tray.
 - Balloon tip support (timeout: 30 seconds).
 - Several icons at once: one SysTray object per icon, on the same form or on different ones.
+- The icon comes back by itself when Explorer restarts (after a crash, or when it is restarted by hand).
 
 ## Supported events
 
@@ -85,6 +86,9 @@ Notes and tips
   with a timer (every 100 ms) while the mouse is over the icon. On Windows 7 and later it uses the icon's exact
   position. On older Windows it can't get the position, so the mouse counts as gone when the cursor has moved
   without the tray reporting it; MouseLeave can then come up to 0.2 s late.
+- Explorer restarts: Explorer sends the `TaskbarCreated` message to all top-level windows when it starts, and
+  the class then adds its icons again. `hWndParent` must therefore be a top-level window (a form, not a control).
+  The message is passed on to the form as well. If an icon can't be added again, its `InTray` becomes `False`.
 
 ## License
 

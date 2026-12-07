@@ -230,6 +230,27 @@ Private Function PutInTray() As Boolean
   If m_hWndParent = 0 Then Exit Function
   If m_Icon Is Nothing Then Exit Function
   If Not SubclassTrayWindow(m_hWndParent) Then Exit Function
+  If AddIcon Then
+    PutInTray = True
+  Else
+    UnsubclassTrayWindow m_hWndParent
+  End If
+End Function
+
+' Explorer has restarted and the tray is empty: add the icon again.
+' If that fails, the icon is no longer in the tray (InTray becomes False).
+Friend Sub TaskbarCreated()
+  If m_InTray Then
+    StopTracking
+    If Not AddIcon Then
+      UnsubclassTrayWindow m_hWndParent
+      m_InTray = False
+    End If
+  End If
+End Sub
+
+' Sends NIM_ADD with the icon, tip and callback message.
+Private Function AddIcon() As Boolean
   With niData
     .cbSize = GetSysTraySize
     .hWnd = m_hWndParent
@@ -242,11 +263,7 @@ Private Function PutInTray() As Boolean
     .uCallbackMessage = WM_MYHOOK
     .hIcon = m_Icon
   End With
-  If Shell_NotifyIcon(NIM_ADD, niData) = 0 Then
-    UnsubclassTrayWindow m_hWndParent
-  Else
-    PutInTray = True
-  End If
+  AddIcon = Not (Shell_NotifyIcon(NIM_ADD, niData) = 0)
 End Function
 
 Private Sub RemoveFromTray()
