@@ -18,10 +18,22 @@ Dim m_Tip As String
 Dim m_hWndParent As Long
 Dim m_InTray As Boolean
 
+' Unique tray icon ID (uID), given by modSysTray.
 Dim m_TrayID As Long
-Dim m_OldWindowProc As Long
 
 Dim niData As NOTIFYICONDATA
+
+' Hover tracking (see TrackMouse and HoverTick).
+Dim m_Tracking As Boolean
+Dim m_HoverRaised As Boolean
+Dim m_NotifyX As Long
+Dim m_NotifyY As Long
+Dim m_RestX As Long
+Dim m_RestY As Long
+Dim m_RestSince As Long
+Dim m_Misses As Long
+
+Private Declare Function GetTickCount Lib "kernel32" () As Long
 
 Public Event MouseMove()
 Public Event LeftMouseDown()
@@ -53,20 +65,11 @@ End Property
 Friend Property Get TrayID() As Long
   TrayID = m_TrayID
 End Property
-Friend Property Get OldWindowProc() As Long
-  OldWindowProc = m_OldWindowProc
-End Property
 Public Property Let Icon(New_Icon As IPictureDisp)
-  If Not m_Icon Is New_Icon Then
-    Set m_Icon = New_Icon
-    If m_InTray Then
-      If m_Icon Is Nothing Then
-        InTray = False
-      Else
-        ChangeTrayIcon
-      End If
-    End If
-  End If
+  SetIcon New_Icon
+End Property
+Public Property Set Icon(New_Icon As IPictureDisp)
+  SetIcon New_Icon
 End Property
 Public Property Let Tip(New_Tip As String)
   If Not m_Tip = New_Tip Then
@@ -77,41 +80,29 @@ Public Property Let Tip(New_Tip As String)
   End If
 End Property
 Public Property Let hWndParent(New_hWndParent As Long)
+  Dim WasInTray As Boolean
   If Not m_hWndParent = New_hWndParent Then
-    If m_InTray Then
-      If RemoveFromTray Then
-        m_hWndParent = New_hWndParent
-        If Not m_hWndParent = 0 Then
-          If Not PutInTray Then
-            m_InTray = False
-          End If
-        Else
-          m_InTray = False
-        End If
-      End If
-    Else
-      m_hWndParent = New_hWndParent
+    ' Move the icon to the new window.
+    WasInTray = m_InTray
+    If WasInTray Then
+      RemoveFromTray
+    End If
+    m_hWndParent = New_hWndParent
+    If WasInTray Then
+      m_InTray = PutInTray
     End If
   End If
 End Property
 Public Property Let InTray(New_InTray As Boolean)
-  If Not m_InTray = New_InTray Then
+  If New_InTray Then
+    If Not m_InTray Then
+      m_InTray = PutInTray
+    End If
+  Else
     If m_InTray Then
-      If RemoveFromTray Then
-        m_InTray = False
-      End If
-    Else
-      If PutInTray Then
-        m_InTray = True
-      End If
+      RemoveFromTray
     End If
   End If
-End Property
-Friend Property Let TrayID(New_TrayID As Long)
-  m_TrayID = New_TrayID
-End Property
-Friend Property Let OldWindowProc(New_OldWindowProc As Long)
-  m_OldWindowProc = New_OldWindowProc
 End Property
 
 Public Sub ShowBalloonTip(Title As String, Text As String)
@@ -120,8 +111,8 @@ Public Sub ShowBalloonTip(Title As String, Text As String)
       .uFlags = NIF_INFO
       .uTimeoutAndVersion = 30000
       .dwInfoFlags = NIIF_INFO
-      .szInfoTitle = Title
-      .szInfo = Text
+      .szInfoTitle = FixedText(Title, Len(.szInfoTitle))
+      .szInfo = FixedText(Text, Len(.szInfo))
     End With
     Shell_NotifyIcon NIM_MODIFY, niData
   End If
@@ -130,6 +121,7 @@ End Sub
 Friend Sub DoThisEvent(EventToDo As EVENT_Constants)
   Select Case EventToDo
     Case EVENT_Constants.eMouseMove
+      TrackMouse
       RaiseEvent MouseMove
     Case EVENT_Constants.eLeftMouseDown
       RaiseEvent LeftMouseDown
@@ -160,54 +152,116 @@ Friend Sub DoThisEvent(EventToDo As EVENT_Constants)
   End Select
 End Sub
 
-Private Function RegisterWindowProc() As Boolean
-  If Not m_hWndParent = 0 Then
-    m_OldWindowProc = SetWindowLong(m_hWndParent, GWL_WNDPROC, AddressOf TrayProc)
-    RegisterWindowProc = True
+' The tray reports only mouse moves over the icon. The first move starts a timer (HoverTick)
+' that raises MouseHover once the cursor rests on the icon for the system hover time,
+' and MouseLeave when the cursor is no longer over the icon.
+Private Sub TrackMouse()
+  Dim X As Long
+  Dim Y As Long
+  Call CursorOverIcon(m_hWndParent, m_TrayID, X, Y)
+  m_NotifyX = X
+  m_NotifyY = Y
+  m_Misses = 0
+  If Not m_Tracking Then
+    m_HoverRaised = False
+    m_RestX = X
+    m_RestY = Y
+    m_RestSince = GetTickCount
+    m_Tracking = StartHoverTimer(m_TrayID)
   End If
-End Function
+End Sub
 
-Private Function UnRegisterWindowProc() As Boolean
-  If Not m_hWndParent = 0 Then
-    SetWindowLong m_hWndParent, GWL_WNDPROC, m_OldWindowProc
-    m_OldWindowProc = 0
-    UnRegisterWindowProc = True
+Friend Sub HoverTick()
+  Dim X As Long
+  Dim Y As Long
+  Dim Over As Long
+  If Not m_Tracking Then Exit Sub
+  Over = CursorOverIcon(m_hWndParent, m_TrayID, X, Y)
+  If Over = -1 Then
+    ' Windows can't tell where the icon is (before Windows 7). The mouse is taken to be over
+    ' the icon while the cursor is where the tray last reported it. Moves over the icon are
+    ' reported, so a cursor that is somewhere else at two checks in a row has left the icon.
+    If (X = m_NotifyX And Y = m_NotifyY) Then
+      m_Misses = 0
+    Else
+      m_Misses = (m_Misses + 1)
+    End If
+    If m_Misses < 2 Then Over = 1 Else Over = 0
   End If
-End Function
+  If Over = 0 Then
+    StopTracking
+    RaiseEvent MouseLeave
+    Exit Sub
+  End If
+  If Not (X = m_RestX And Y = m_RestY) Then
+    m_RestX = X
+    m_RestY = Y
+    m_RestSince = GetTickCount
+  ElseIf Not m_HoverRaised Then
+    If (GetTickCount - m_RestSince) >= GetHoverTime Then
+      m_HoverRaised = True
+      RaiseEvent MouseHover
+    End If
+  End If
+End Sub
 
+Private Sub StopTracking()
+  If m_Tracking Then
+    StopHoverTimer m_TrayID
+    m_Tracking = False
+  End If
+End Sub
+
+Private Sub SetIcon(New_Icon As IPictureDisp)
+  If Not m_Icon Is New_Icon Then
+    Set m_Icon = New_Icon
+    If m_InTray Then
+      If m_Icon Is Nothing Then
+        RemoveFromTray
+      Else
+        ChangeTrayIcon
+      End If
+    End If
+  End If
+End Sub
+
+' Adds the icon. Returns True if it is in the tray; on failure nothing is left subclassed.
 Private Function PutInTray() As Boolean
-  If Not m_InTray Then
-    If Not m_Icon Is Nothing Then
-      If RegisterWindowProc Then
-        With niData
-          .cbSize = GetSysTraySize
-          .hWnd = m_hWndParent
-          .uID = m_TrayID
-          .uFlags = NIF_ICON Or NIF_MESSAGE
-          If Not m_Tip = "" Then
-            .uFlags = .uFlags Or NIF_TIP
-            .szTip = (m_Tip + vbNullChar)
-          End If
-          .uCallbackMessage = WM_MYHOOK
-          .hIcon = m_Icon
-        End With
-        Shell_NotifyIcon NIM_ADD, niData
-        PutInTray = True
-      End If
+  If m_hWndParent = 0 Then Exit Function
+  If m_Icon Is Nothing Then Exit Function
+  If Not SubclassTrayWindow(m_hWndParent) Then Exit Function
+  With niData
+    .cbSize = GetSysTraySize
+    .hWnd = m_hWndParent
+    .uID = m_TrayID
+    .uFlags = NIF_ICON Or NIF_MESSAGE
+    If Not m_Tip = "" Then
+      .uFlags = .uFlags Or NIF_TIP
+      .szTip = FixedText(m_Tip, Len(.szTip))
     End If
+    .uCallbackMessage = WM_MYHOOK
+    .hIcon = m_Icon
+  End With
+  If Shell_NotifyIcon(NIM_ADD, niData) = 0 Then
+    UnsubclassTrayWindow m_hWndParent
+  Else
+    PutInTray = True
   End If
 End Function
 
-Private Function RemoveFromTray() As Boolean
+Private Sub RemoveFromTray()
+  StopTracking
   If m_InTray Then
-    If Not m_hWndParent = 0 Then
-      If UnRegisterWindowProc Then
-        Shell_NotifyIcon NIM_DELETE, niData
-        RemoveFromTray = True
-      End If
-    End If
+    With niData
+      .hWnd = m_hWndParent
+      .uID = m_TrayID
+      .uFlags = 0
+    End With
+    Shell_NotifyIcon NIM_DELETE, niData
+    UnsubclassTrayWindow m_hWndParent
+    m_InTray = False
   End If
-End Function
+End Sub
 
 Private Sub ChangeTrayIcon()
   If m_InTray Then
@@ -223,20 +277,23 @@ Private Sub ChangeTrayTip()
   If m_InTray Then
     With niData
       .uFlags = NIF_TIP
-      .szTip = (m_Tip + vbNullChar)
+      .szTip = FixedText(m_Tip, Len(.szTip))
     End With
     Shell_NotifyIcon NIM_MODIFY, niData
   End If
 End Sub
 
+' Text for a fixed-length string field: cut to fit and always ended by a null character.
+' Without the null, Windows reads the space padding as part of the text.
+Private Function FixedText(Text As String, FieldLength As Long) As String
+  FixedText = (Left$(Text, (FieldLength - 1)) & vbNullChar)
+End Function
+
 Private Sub Class_Initialize()
-  AddTrayClass Me
+  m_TrayID = AddTrayClass(ObjPtr(Me))
 End Sub
 
 Private Sub Class_Terminate()
-  If m_InTray Then
-    RemoveFromTray
-  End If
-  RemoveTrayClass Me
+  RemoveFromTray
+  RemoveTrayClass m_TrayID
 End Sub
-

@@ -19,7 +19,8 @@ This repository bundles everything you need in one place:
 - Small, focused SysTray control implemented in VB6.
 - Events for all mouse actions (including double-clicks and hover/leave).
 - Simple properties to control the icon, tooltip and whether it is in the tray.
-- Balloon tip support (default timeout: 15 seconds).
+- Balloon tip support (timeout: 30 seconds).
+- Several icons at once: one SysTray object per icon, on the same form or on different ones.
 
 ## Supported events
 
@@ -35,32 +36,34 @@ The `SysTray` class raises the following events:
 - Event **RightMouseDown**()
 - Event **RightMouseUp**()
 - Event **RightMouseDblClick**()
-- Event **MouseHover**()
-- Event **MouseLeave**()
+- Event **MouseHover**() — the mouse has rested on the icon for the system hover time (400 ms by default). Raised once each time the mouse comes over the icon.
+- Event **MouseLeave**() — the mouse has left the icon (raised even if MouseHover was not).
 - Event **BalloonTipClick**()
 - Event **BalloonTipTimeout**()
 
+You may create, remove or destroy SysTray objects inside these events.
+
 Public properties (for user use)
 - Property **Icon** (StdPicture)
-  - Set this with `LoadPicture` or a `Picture` property from a PictureBox/Image.
+  - Set this with `LoadPicture` or a `Picture` property from a PictureBox/Image, with or without `Set`.
   - The control converts the StdPicture to an HICON internally for the tray.
+  - Setting it to `Nothing` removes the icon from the tray.
 - Property **Tip** (String)
   - Tooltip text shown when hovering over the tray icon.
 - Property **hWndParent** (Long)
   - The owner window handle. This MUST be set (for example, `Me.hWnd` from a form).
-  - Set this before putting the icon into the tray.
+  - Set this before putting the icon into the tray. Changing it while the icon is in the tray moves the icon to the new window.
 - Property **InTray** (Boolean)
   - `True` to add the icon to the tray; `False` to remove it.
+  - Stays `False` if the icon could not be added (no `hWndParent`, no `Icon`, or Windows refused it).
+  - Setting the object to `Nothing` also removes the icon.
 
-Internal properties (visible in the project but not for user modification)
-- Property OldWindowProc
-- Property TrayID
-
-**Do NOT change these — they are required for correct operation.**
+Internal property (visible in the project but not for user code)
+- Property TrayID (read-only) — the icon's unique ID, given by `modSysTray`.
 
 Public methods
 - **ShowBalloonTip** (Title As String, Text As String)
-  - Pops up a balloon tip (default timeout is 15 seconds on this control).
+  - Pops up a balloon tip (timeout 30 seconds; Windows may use its own setting instead).
   - Note: actual appearance and behavior of notifications may differ on modern Windows (Action Center / Toasts).
 
 Exposed internal function
@@ -77,7 +80,11 @@ Notes and tips
 - Keep event handlers small and quick. If you need to perform long work, queue it or run it in a worker/background approach to keep UI responsive.
 - Icon quality on high-DPI systems may vary; this implementation targets classic API behavior — if you want hi-DPI/alpha-blended icons, consider extending the project to use GDI+ (not included).
 - Balloons/toasts: modern Windows may suppress or convert balloons into native notifications. Behavior is controlled by the shell and user settings.
-- Multi-icon support: this class was designed around a single icon instance. If you need multiple tray icons, instantiate multiple SysTray objects.
+- Multi-icon support: if you need multiple tray icons, create one SysTray object per icon. They may share one form.
+- MouseHover and MouseLeave: Windows only reports mouse moves over a tray icon, so the class checks the cursor
+  with a timer (every 100 ms) while the mouse is over the icon. On Windows 7 and later it uses the icon's exact
+  position. On older Windows it can't get the position, so the mouse counts as gone when the cursor has moved
+  without the tray reporting it; MouseLeave can then come up to 0.2 s late.
 
 ## License
 
